@@ -13,7 +13,13 @@ Dark desktop control panel for the local PolyStrata / Inkling 2 Mini LLM engine.
 - Model picker switches models and restarts the engine if it is already running
 - Endpoints card (local API, LAN API, masked API key) with a copy button on every row
 - Open Monitor, Copy API Key, Copy All and Models footer actions; Copy All copies both API URLs, the API key and the monitor URL
-- Scrollable Models dialog listing supported families with fit badges and install buttons
+- Model library dialog: installed models with disk usage and Delete buttons, searchable/filterable
+  two-column catalog of supported families with fit badges and Install buttons
+- Safe Delete flow: confirmation dialog lists the run config, log, model files and tokenizer packs
+  to remove, frees the stated disk space, keeps files shared with another installed model, and blocks
+  deleting a running model until it is stopped
+
+![Model library](docs/screenshots/models.png)
 
 ## Layout
 
@@ -23,7 +29,7 @@ assets/polystrata.ico    Application icon
 scripts/build.ps1        Build dist/PolyStrata.exe with PyInstaller
 scripts/shot_gui.py      Dev helper: capture the running window with PrintWindow
 docs/mockup.png          UI design mockup
-docs/screenshots/        Current app screenshot
+docs/screenshots/        Current app and Model library screenshots
 dist/PolyStrata.exe      Prebuilt one-file executable (committed for convenience)
 ```
 
