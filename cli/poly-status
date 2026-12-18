@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if command -v cygpath >/dev/null 2>&1; then DIR="$(cygpath -w "$DIR")"; fi
+exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$DIR\polyctl.ps1" status "$@"
