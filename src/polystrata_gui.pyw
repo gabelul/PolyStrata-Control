@@ -13,6 +13,7 @@ import time
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
+import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -1627,7 +1628,11 @@ class App:
             self.msg_lbl.config(text=(" · ".join(parts) or "Saved") + note, fg=GREEN_H)
 
     def open_monitor(self):
-        webbrowser.open(f"http://127.0.0.1:{PORT}/")
+        url = f"http://127.0.0.1:{PORT}/"
+        key = self.api_key()
+        if key and key.lower() != "none":
+            url += "?key=" + urllib.parse.quote(key, safe="")
+        webbrowser.open(url)
 
     def local_api_url(self):
         return f"http://127.0.0.1:{PORT}/v1"

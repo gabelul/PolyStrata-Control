@@ -29,6 +29,7 @@ So I wrapped that routine in a Tkinter panel: start, stop and restart the engine
 - Switch models from installed `terminal\strata-*.json` run configs; a running engine restarts on the new model.
 - Show loading progress with a pulsing dot, moving segment bar, elapsed timer and one live line from `strata-gui-server.log`, then switch back to VRAM and free-RAM readouts.
 - Copy Local API, LAN API and masked API key from the endpoints card, or hit **Copy All** for both URLs, the key and the monitor URL in one go.
+- Open the built-in Monitor already signed in: the button hands the configured key to PolyStrata's page once, which keeps it in that browser and strips it from the address bar.
 - Change the API port from Settings, with endpoint preview, busy-port check, optional firewall update and an engine restart.
 - Edit the token context (1,024–1,048,576) on an animated rail with a VRAM budget estimate, live FIT/TIGHT/TOO BIG checker, RoPE scaling above 262,144 and automatic rollback if a reload fails.
 - Browse a 16-family model library with fit estimates for this 8 GB card and install shortcuts that open PolyStrata's setup console.
@@ -101,6 +102,7 @@ The script creates a temporary `.venv-build`, installs PyInstaller, stops any ru
 - Machine-specific constants sit at the top of `src/polystrata_gui.pyw`: `BASE`, `HOST_IP`, `DEFAULT_PORT`. `DATA_ROOT` is derived from `BASE` as `<parent>\<parent-name>-data`, so moving the engine moves the data folder with it. Edit and rebuild if your paths differ.
 - The run config binds the engine to `0.0.0.0` and the optional firewall rule opens it to the LAN. The API still needs the Bearer key. Keep it on a trusted network, or leave the firewall box unticked.
 - Deletion is permanent. Fit badges are estimates for 8 GB VRAM / 32 GB RAM, not guarantees.
+- Open Monitor appends `?key=` to the URL. Stock PolyStrata web pages don't read that parameter; this install's `serve/web/app.js` and `monitor.js` take it once and keep the key in browser storage. Re-apply that small patch if you reinstall PolyStrata, or paste the key once under About > Settings.
 - Not affiliated with PolyStrata or the model authors. Code is MIT, see [LICENSE](LICENSE).
 
 ---
