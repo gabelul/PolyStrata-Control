@@ -1335,9 +1335,9 @@ class App:
         self.pill = StatusPill(head, outer_bg=BG)
         self.pill.pack(side="right")
         self.pill.set_status("STOPPED")
-        self.port_btn = CanvasButton(head, f"Port {PORT}", command=self.open_settings, icon="gear",
+        self.port_btn = CanvasButton(head, "Settings", command=self.open_settings, icon="gear",
                                      bg=CARD2, hover=CARD_HOVER, fg=FG_SOFT, border=BORDER,
-                                     hover_border=BORDER_HOVER, width=106, height=34, radius=9,
+                                     hover_border=BORDER_HOVER, width=118, height=34, radius=9,
                                      font=("Segoe UI", 9, "bold"), outer_bg=BG)
         self.port_btn.pack(side="right", padx=(0, 10))
 
@@ -1568,7 +1568,7 @@ class App:
         run_async(worker_start)
 
     def refresh_port_ui(self):
-        self.port_btn.text = f"Port {PORT}"
+        self.port_btn.text = "Settings"
         self.port_btn._draw()
         self.local_url_lbl.config(text=self.local_api_url())
         self.lan_url_lbl.config(text=f"{self.lan_api_url()}   ·   Bearer key")

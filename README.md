@@ -66,7 +66,7 @@ Tkinter keeps the build at one ~12.6 MB exe with no browser runtime or extra pac
 
 ## Changing the port and context
 
-Click the **Port 8080** chip. Settings accepts ports 1024–65535, rejects a port in use, previews the new local and LAN URLs, saves the choice and restarts a running engine. The optional firewall tick replaces the inbound `PolyStrata <port>` rule and asks for UAC approval once.
+Click **Settings** in the header. Settings accepts ports 1024–65535, rejects a port in use, previews the new local and LAN URLs, saves the choice and restarts a running engine. The optional firewall tick replaces the inbound `PolyStrata <port>` rule and asks for UAC approval once.
 
 The same dialog edits token context from 1,024 to 1,048,576 tokens. A clickable log-scale rail with stops from 8K to 1M drives the value; above the trained 262,144 boundary it marks the RoPE yarn zone and writes the scaling flags automatically. The animated VRAM meter shows context cache, expert headroom and the fixed runtime base, while the fit badge estimates FITS, TIGHT or TOO BIG for this card. Saving while the engine runs reloads the model, verifies the new context through `/v1/models`, and rolls back to the previous value if the load fails. The value lives in `--max-context` inside the selected run config's `args`.
 
