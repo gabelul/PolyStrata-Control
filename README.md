@@ -30,6 +30,7 @@ So I wrapped that routine in a Tkinter panel: start, stop and restart the engine
 - Show loading progress with a pulsing dot, moving segment bar, elapsed timer and one live line from `strata-gui-server.log`, then switch back to VRAM and free-RAM readouts.
 - Copy Local API, LAN API and masked API key from the endpoints card, or hit **Copy All** for both URLs, the key and the monitor URL in one go.
 - Change the API port from Settings, with endpoint preview, busy-port check, optional firewall update and an engine restart.
+- Edit the token context (1,024–1,048,576) on an animated rail with a VRAM budget estimate, live FIT/TIGHT/TOO BIG checker, RoPE scaling above 262,144 and automatic rollback if a reload fails.
 - Browse a 16-family model library with fit estimates for this 8 GB card and install shortcuts that open PolyStrata's setup console.
 - Delete installed models safely: the plan shows every path and how much space it frees, keeps units shared with other configs and blocks the running or loading model.
 
@@ -39,7 +40,7 @@ So I wrapped that routine in a Tkinter panel: start, stop and restart the engine
 | --- | --- |
 | <img src="docs/screenshots/loading.png" alt="Loading screen with live log tail and elapsed timer" width="380"> | <img src="docs/screenshots/models.png" alt="Model library with installed models and safe delete buttons" width="430"> |
 
-Settings and the original mockup are in `docs/screenshots/settings.png` and `docs/mockup.png`.
+The Settings capture is in `docs/screenshots/settings.png`; the original and context-redesign mockups are in `docs/mockup.png` and `docs/mockup_context.png`.
 
 ## Quick start
 
@@ -63,9 +64,11 @@ The app starts the engine through `.venv\Scripts\python.exe serve\server.py --en
 
 Tkinter keeps the build at one ~12.6 MB exe with no browser runtime or extra packages. Cards, pills, icons, scrollbars and the segmented VRAM bar are drawn on Tk canvases; the title bar uses Windows 11 DWM dark attributes.
 
-## Changing the port
+## Changing the port and context
 
 Click the **Port 8080** chip. Settings accepts ports 1024–65535, rejects a port in use, previews the new local and LAN URLs, saves the choice and restarts a running engine. The optional firewall tick replaces the inbound `PolyStrata <port>` rule and asks for UAC approval once.
+
+The same dialog edits token context from 1,024 to 1,048,576 tokens. A clickable log-scale rail with stops from 8K to 1M drives the value; above the trained 262,144 boundary it marks the RoPE yarn zone and writes the scaling flags automatically. The animated VRAM meter shows context cache, expert headroom and the fixed runtime base, while the fit badge estimates FITS, TIGHT or TOO BIG for this card. Saving while the engine runs reloads the model, verifies the new context through `/v1/models`, and rolls back to the previous value if the load fails. The value lives in `--max-context` inside the selected run config's `args`.
 
 ## Managing models
 

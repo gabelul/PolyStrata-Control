@@ -22,6 +22,12 @@ DATA_ROOT = BASE.parent.parent / (BASE.parent.name + "-data")
 PYTHON = BASE / ".venv" / "Scripts" / "python.exe"
 SERVER = BASE / "serve" / "server.py"
 DEFAULT_PORT = 8080
+DEFAULT_CONTEXT = 32768
+CONTEXT_MIN = 1024
+CONTEXT_MAX = 1048576
+TRAINED_CONTEXT = 262144
+CONTEXT_BYTES_PER_TOKEN = 32768  # PolyStrata Inkling 2 Mini: 32 KiB attention rows per context token
+CONTEXT_BASE_VRAM_GB = 3.6        # PolyStrata setup estimate beside experts at a 32K context (UD-Q3_K_XL)
 PORT = DEFAULT_PORT
 HOST_IP = "192.168.18.209"
 NO_WINDOW = 0x08000000
@@ -458,6 +464,48 @@ def configured_ctx(path=None):
     return 0
 
 
+def _set_arg_pair(args, flag, value):
+    """Set flag value in an engine args list, or remove the flag when value is None."""
+    if flag in args:
+        i = args.index(flag)
+        if value is None:
+            end = i + 2 if i + 1 < len(args) else i + 1
+            del args[i:end]
+            return
+        if i + 1 < len(args):
+            args[i + 1] = str(value)
+        else:
+            args.append(str(value))
+    elif value is not None:
+        args += [flag, str(value)]
+
+
+def set_config_context(path, ctx):
+    """Write --max-context into a run config's args; add/remove RoPE scaling past 262,144."""
+    path = Path(path)
+    ctx = int(ctx)
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    args = list(cfg.get("args") or [])
+    _set_arg_pair(args, "--max-context", ctx)
+    if ctx > TRAINED_CONTEXT:
+        _set_arg_pair(args, "--rope-scaling", "yarn")
+        _set_arg_pair(args, "--rope-scale", f"{ctx / TRAINED_CONTEXT:g}")
+    else:
+        _set_arg_pair(args, "--rope-scaling", None)
+        _set_arg_pair(args, "--rope-scale", None)
+    cfg["args"] = args
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(cfg, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def api_status(path=None):
     cfg = read_cfg(path)
     key = cfg.get("api_key", "")
@@ -495,6 +543,53 @@ def gpu_mem():
         return 0.0, 0.0
 
 
+def context_fit(ctx):
+    """Estimate whether a token context fits this GPU from PolyStrata's Inkling memory profile."""
+    if not isinstance(ctx, int) or isinstance(ctx, bool):
+        return {"fits": False, "level": "error", "short": "INVALID · enter whole tokens",
+                "text": "Enter a whole number of tokens.", "total": 8.0}
+    if ctx < CONTEXT_MIN or ctx > CONTEXT_MAX:
+        return {"fits": False, "level": "error", "short": f"RANGE · {CONTEXT_MIN:,} to {CONTEXT_MAX:,}",
+                "text": f"Enter between {CONTEXT_MIN:,} and {CONTEXT_MAX:,} tokens.", "total": 8.0}
+    try:
+        total = float(state.get("vram", (0.0, 0.0))[1] or 0.0)
+    except Exception:
+        total = 0.0
+    if total <= 0:
+        total = gpu_mem()[1]
+    if total <= 0:
+        total = 8.0
+    extra = (ctx - DEFAULT_CONTEXT) * CONTEXT_BYTES_PER_TOKEN / (1024 ** 3)
+    beside = max(0.0, CONTEXT_BASE_VRAM_GB + extra)
+    left = total - beside
+    ctx_gb = ctx * CONTEXT_BYTES_PER_TOKEN / (1024 ** 3)
+    rope = ctx > TRAINED_CONTEXT
+    factor = ctx / TRAINED_CONTEXT if rope else 0.0
+    base = {"total": total, "left": left, "beside": beside, "ctx_gb": ctx_gb, "rope": rope}
+    if left < 0.5:
+        return {**base, "fits": False, "level": "error",
+                "short": f"TOO BIG · needs {beside:.1f} GB VRAM",
+                "text": f"Too big for this {total:.1f} GB GPU: needs about {beside:.1f} GB before experts. Lower the context or use a bigger GPU."}
+    if rope:
+        return {**base, "fits": True, "level": "warn",
+                "short": f"ROPE ×{factor:g} · {left:.1f} GB left for experts",
+                "text": f"Fits with scaling: {ctx:,} tokens needs about {beside:.1f} GB before experts, leaving about {left:.1f} GB for experts; adds RoPE yarn ×{factor:g}."}
+    if ctx <= DEFAULT_CONTEXT:
+        saved = max(0.0, (DEFAULT_CONTEXT - ctx) * CONTEXT_BYTES_PER_TOKEN / (1024 ** 3))
+        tail = ("the verified default; keeps the most room for experts." if ctx == DEFAULT_CONTEXT
+                else f"frees about {saved:.1f} GB VRAM for experts vs 32K.")
+        return {**base, "fits": True, "level": "ok",
+                "short": f"FITS · {left:.1f} GB left for experts",
+                "text": f"Fits: {ctx:,} tokens, {tail}"}
+    if left >= 2.0:
+        return {**base, "fits": True, "level": "ok",
+                "short": f"FITS · {left:.1f} GB left for experts",
+                "text": f"Fits: {ctx:,} tokens, uses about {max(0.0, extra):.1f} GB more VRAM than 32K and leaves about {left:.1f} GB for experts."}
+    return {**base, "fits": True, "level": "warn",
+            "short": f"TIGHT · {left:.1f} GB left for experts",
+            "text": f"Tight: {ctx:,} tokens, uses about {max(0.0, extra):.1f} GB more VRAM than 32K and leaves only about {left:.1f} GB for experts. Expect slower generation; a running engine verifies and rolls back on failure."}
+
+
 def stop_engine():
     ps = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'strata-poly.exe' -or "
           "($_.Name -eq 'python.exe' -and $_.CommandLine -like '*PolyStrata*serve*server.py*') } | "
@@ -521,32 +616,49 @@ def tail_log_since(pos, max_bytes=8192):
 
 def start_engine(path):
     logf = open(LOG, "ab")
-    subprocess.Popen([str(PYTHON), str(SERVER), "--engine", "strata", "--config", str(path), "--port", str(PORT)],
-                     cwd=str(BASE), stdin=subprocess.DEVNULL, stdout=logf, stderr=logf,
-                     creationflags=NO_WINDOW)
+    proc = subprocess.Popen([str(PYTHON), str(SERVER), "--engine", "strata", "--config", str(path), "--port", str(PORT)],
+                            cwd=str(BASE), stdin=subprocess.DEVNULL, stdout=logf, stderr=logf,
+                            creationflags=NO_WINDOW)
+    logf.close()
+    return proc
 
 
-def worker_start():
-    global busy
+def _stop_and_wait():
+    stop_engine()
+    for _ in range(20):
+        time.sleep(0.4)
+        if not api_status()[0]:
+            return
+
+
+def _start_and_wait(timeout_s=150):
+    """Start the engine now and poll the API until it reports ready."""
     try:
         state["log_start"] = LOG.stat().st_size if LOG.exists() else 0
     except OSError:
         state["log_start"] = 0
     q.put(("state", "LOADING", "Starting the engine and loading the model..."))
     try:
-        start_engine(state["config"])
+        proc = start_engine(state["config"])
     except Exception as e:
-        q.put(("state", "STOPPED", f"Could not start: {e}"))
-        busy = False
-        return
-    for _ in range(150):
+        return False, 0, f"Could not start: {e}"
+    for _ in range(timeout_s):
         time.sleep(1)
-        ok, _, _ = api_status()
+        ok, _model, ctx = api_status()
         if ok:
-            q.put(("state", "RUNNING", ""))
-            busy = False
-            return
-    q.put(("state", "STOPPED", "Timed out loading (see terminal log)."))
+            return True, ctx, ""
+        if proc is not None and proc.poll() is not None:
+            return False, 0, "Engine exited while starting (see terminal log)."
+    return False, 0, "Timed out loading (see terminal log)."
+
+
+def worker_start():
+    global busy
+    ok, _ctx, err = _start_and_wait()
+    if ok:
+        q.put(("state", "RUNNING", ""))
+    else:
+        q.put(("state", "STOPPED", err))
     busy = False
 
 
@@ -565,13 +677,41 @@ def worker_stop():
 def worker_restart():
     global busy
     q.put(("state", "STOPPING", "Restarting..."))
-    stop_engine()
-    for _ in range(20):
-        time.sleep(0.4)
-        if not api_status()[0]:
-            break
-    busy = False
+    _stop_and_wait()
     worker_start()
+
+
+def worker_context_reload(old_ctx, new_ctx, cfg_path):
+    """Restart with the new context; verify it through /v1/models and roll back if it fails."""
+    global busy
+    ctx_changed = bool(new_ctx) and old_ctx != new_ctx
+    q.put(("state", "STOPPING", "Restarting engine for new settings..."))
+    _stop_and_wait()
+    ok, actual, err = _start_and_wait(180)
+    if ok and (not ctx_changed or int(actual or 0) == int(new_ctx)):
+        q.put(("state", "RUNNING", f"Context {int(new_ctx):,} tokens active" if ctx_changed else ""))
+        busy = False
+        return
+    if ctx_changed:
+        detail = err or f"engine reported context {actual or 'unknown'}"
+        q.put(("state", "STOPPING", "Restarting engine to restore the previous context..."))
+        try:
+            set_config_context(cfg_path, old_ctx)
+            state["ctx"] = old_ctx
+        except Exception as exc:
+            q.put(("state", "STOPPED", f"Context {new_ctx:,} failed ({detail}); could not restore config: {exc}"))
+            busy = False
+            return
+        _stop_and_wait()
+        ok2, _actual2, err2 = _start_and_wait(180)
+        if ok2:
+            q.put(("state", "RUNNING", f"Context {new_ctx:,} failed on this machine · restored {old_ctx:,} tokens"))
+        else:
+            q.put(("state", "STOPPED", f"Context failed and restore did not load: {err2}"))
+        busy = False
+        return
+    q.put(("state", "STOPPED", err or "Engine did not restart cleanly."))
+    busy = False
 
 
 def poll_loop():
@@ -1444,20 +1584,47 @@ class App:
             pass
         self.settings_dialog = SettingsDialog(self)
 
+    def save_context(self, ctx):
+        """Persist --max-context in the selected model's run config and refresh the header."""
+        if not state.get("config"):
+            raise ValueError("No installed model config to update.")
+        set_config_context(state["config"], ctx)
+        state["ctx"] = int(ctx)
+        self.update_ctx()
+
     def apply_port_change(self, new_port, update_firewall=True):
-        old = PORT
-        save_port(new_port)
-        self.refresh_port_ui()
-        if update_firewall and old != new_port:
-            update_firewall_async(new_port)
+        old_ctx = configured_ctx(state["config"]) or 0
+        self.apply_settings_change(new_port, old_ctx, old_ctx, update_firewall=update_firewall)
+
+    def apply_settings_change(self, new_port, new_ctx, old_ctx, update_firewall=True):
+        """Apply a saved port/context change, restarting and verifying a running engine."""
+        old_port = PORT
+        port_changed = int(new_port) != old_port
+        ctx_changed = int(new_ctx) != int(old_ctx or 0)
+        if port_changed:
+            save_port(new_port)
+            self.refresh_port_ui()
+            if update_firewall:
+                update_firewall_async(new_port)
         if state.get("running") and not busy:
-            self.apply_status("STOPPING", f"Port changed to {new_port} · restarting...")
-            run_async(worker_restart)
+            if ctx_changed:
+                cfg_path = state.get("config")
+                self.apply_status("STOPPING", "Restarting engine for new settings...")
+                run_async(lambda: worker_context_reload(old_ctx, new_ctx, cfg_path))
+            else:
+                self.apply_status("STOPPING", f"Port changed to {new_port} · restarting...")
+                run_async(worker_restart)
         elif state.get("loading") or busy:
-            self.msg_lbl.config(text=f"Port saved as {new_port} · restart to apply", fg=AMBER)
+            what = "Context" if ctx_changed and not port_changed else "Settings"
+            self.msg_lbl.config(text=f"{what} saved · restart to apply", fg=AMBER)
         else:
-            note = " · approve firewall prompt for LAN" if (update_firewall and old != new_port) else ""
-            self.msg_lbl.config(text=f"Port changed to {new_port}{note}", fg=GREEN_H)
+            parts = []
+            if port_changed:
+                parts.append(f"Port changed to {new_port}")
+            if ctx_changed:
+                parts.append(f"Context set to {int(new_ctx):,} tokens")
+            note = " · approve firewall prompt for LAN" if (port_changed and update_firewall) else ""
+            self.msg_lbl.config(text=(" · ".join(parts) or "Saved") + note, fg=GREEN_H)
 
     def open_monitor(self):
         webbrowser.open(f"http://127.0.0.1:{PORT}/")
@@ -1585,6 +1752,319 @@ class App:
                          cwd=str(BASE.parent), creationflags=NEW_CONSOLE)
 
 
+def fmt_context_k(value):
+    """Compact context label: 32768 -> 32K, 1048576 -> 1M."""
+    value = int(value)
+    if value >= 1048576 and value % 1048576 == 0:
+        return f"{value // 1048576}M"
+    if value >= 1024:
+        k = value / 1024.0
+        return f"{k:.0f}K" if abs(k - round(k)) < 0.05 else f"{k:.1f}K"
+    return str(value)
+
+
+class ContextRail(tk.Canvas):
+    """Clickable log-scale context rail with preset stops, RoPE zone and a pulsing marker."""
+    STOPS = ((8192, "8K"), (16384, "16K"), (32768, "32K"), (65536, "64K"),
+             (131072, "128K"), (262144, "256K"), (524288, "512K"), (1048576, "1M"))
+    MIN_LOG = 13.0
+    MAX_LOG = 20.0
+
+    def __init__(self, parent, value, on_select, width=480, height=94, outer_bg=CARD):
+        super().__init__(parent, width=width, height=height, bg=outer_bg, highlightthickness=0, bd=0,
+                         cursor="hand2")
+        self.on_select = on_select
+        self.value = int(value)
+        self._target_log = self._log(self.value)
+        self._display_log = self._target_log
+        self._from_log = self._target_log
+        self._anim_start = 0.0
+        self._animating = False
+        self._pulse = 0
+        self._alive = True
+        self._pulse_job = None
+        self._anim_job = None
+        self._drag_value = None
+        self.bind("<Button-1>", self._on_click)
+        self.bind("<B1-Motion>", self._on_click)
+        self.bind("<Destroy>", self._on_destroy)
+        self.bind("<Configure>", lambda _e: self._draw())
+        self._draw()
+        self._pulse_tick()
+
+    def _log(self, value):
+        import math
+        return max(self.MIN_LOG, min(self.MAX_LOG, math.log2(max(8, int(value)))))
+
+    def _on_destroy(self, _e=None):
+        self._alive = False
+        for attr in ("_pulse_job", "_anim_job"):
+            job = getattr(self, attr, None)
+            if job:
+                try:
+                    self.after_cancel(job)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+    def _pulse_tick(self):
+        if not self._alive:
+            return
+        self._pulse = (self._pulse + 1) % 1000
+        self._draw()
+        try:
+            self.after(110, self._pulse_tick)
+        except Exception:
+            pass
+
+    def set_value(self, value, animate=True):
+        value = int(value)
+        if value == self.value:
+            return
+        self.value = value
+        target = self._log(value)
+        if not animate:
+            self._target_log = self._display_log = self._from_log = target
+            self._draw()
+            return
+        self._from_log = self._display_log
+        self._target_log = target
+        self._anim_start = time.time()
+        self._animating = True
+        if self._anim_job:
+            try:
+                self.after_cancel(self._anim_job)
+            except Exception:
+                pass
+        self._anim_job = self.after(16, self._anim_step)
+
+    def _anim_step(self):
+        self._anim_job = None
+        t = min(1.0, (time.time() - self._anim_start) / 0.22)
+        ease = 1.0 - (1.0 - t) ** 3
+        self._display_log = self._from_log + (self._target_log - self._from_log) * ease
+        self._draw()
+        if t < 1.0 and self._alive:
+            self._anim_job = self.after(16, self._anim_step)
+        else:
+            self._animating = False
+            self._display_log = self._target_log
+
+    def _draw(self):
+        if not self.winfo_exists():
+            return
+        self.delete("all")
+        w = max(int(float(self["width"])), self.winfo_width() if self.winfo_width() > 1 else 0)
+        w = w or 480
+        h = max(int(float(self["height"])), self.winfo_height() if self.winfo_height() > 1 else 0)
+        h = h or 94
+        x0, x1 = 28, w - 28
+        ty = 40
+
+        def pos_log(lv):
+            return x0 + (lv - self.MIN_LOG) / (self.MAX_LOG - self.MIN_LOG) * (x1 - x0)
+
+        def pos_val(v):
+            return pos_log(self._log(v))
+
+        # rail base + RoPE zone
+        self.create_line(x0, ty, x1, ty, fill=BORDER, width=4, capstyle="round")
+        x_rope = pos_val(TRAINED_CONTEXT)
+        self.create_line(x_rope, ty, x1, ty, fill="#6b4a12", width=4, capstyle="round")
+        active_x = pos_log(self._display_log)
+        if active_x > x0 + 1:
+            self.create_line(x0, ty, active_x, ty, fill=GREEN_H, width=3, capstyle="round")
+            # comet trail behind the marker
+            for off, color in ((30, "#173323"), (21, "#1f6f33"), (13, "#2ea043"), (7, "#3fb950")):
+                cx = max(x0, active_x - off)
+                if cx < active_x - 2:
+                    r = 2.6 if off > 10 else 1.8
+                    self.create_oval(cx - r, ty - r, cx + r, ty + r, fill=color, outline="")
+        # RoPE bracket
+        self.create_line(x_rope, ty + 25, x1, ty + 25, fill=AMBER, width=1)
+        self.create_line(x_rope, ty + 21, x_rope, ty + 29, fill=AMBER, width=1)
+        self.create_line(x1, ty + 21, x1, ty + 29, fill=AMBER, width=1)
+        self.create_text((x_rope + x1) / 2, ty + 41, text="RoPE scaling", fill=AMBER, font=("Segoe UI", 8, "bold"))
+
+        font = ("Segoe UI", 9, "bold")
+        f = tkfont.Font(font=font)
+        target = self.value
+        # stops
+        for stop, name in self.STOPS:
+            sx = pos_val(stop)
+            passed = target >= stop
+            if stop < TRAINED_CONTEXT:
+                col = GREEN_H if passed else FAINT
+                edge = GREEN_DARK if passed else BORDER
+            else:
+                col = AMBER
+                edge = "#9e6a03"
+            self.create_oval(sx - 4, ty - 4, sx + 4, ty + 4, fill=col, outline=edge, width=1)
+            self.create_text(sx, 12, text=name, fill=MUTED, font=font)
+
+        # active stop halo and marker
+        pulse = 0.5 + 0.5 * __import__("math").sin(self._pulse * 0.45)
+        acol = AMBER if target > TRAINED_CONTEXT else GREEN_H
+        aedge = "#9e6a03" if target > TRAINED_CONTEXT else GREEN_DARK
+        halo_r = 10.5 + 2.0 * pulse
+        self.create_oval(active_x - halo_r, ty - halo_r, active_x + halo_r, ty + halo_r,
+                         fill="", outline=aedge, width=1)
+        self.create_oval(active_x - 8, ty - 8, active_x + 8, ty + 8,
+                         fill=CARD, outline=acol, width=2)
+        self.create_oval(active_x - 4, ty - 4, active_x + 4, ty + 4, fill=acol, outline="")
+
+        # active value pill above marker
+        txt = fmt_context_k(target)
+        pw = max(36, f.measure(txt) + 18)
+        px = max(x0 + pw / 2 + 2, min(x1 - pw / 2 - 2, active_x))
+        draw_round_rect(self, px - pw / 2, 0, px + pw / 2, 25, 8,
+                        fill="#173323" if acol == GREEN_H else "#2b2413",
+                        outline=acol, width=1)
+        self.create_text(px, 12.5, text=txt, fill=acol, font=font)
+
+    def _on_click(self, event):
+        w = max(int(float(self["width"])), 1)
+        x = max(28, min(w - 28, event.x))
+        lv = self.MIN_LOG + (x - 28) / max(1, (w - 56)) * (self.MAX_LOG - self.MIN_LOG)
+        stop = min(self.STOPS, key=lambda s: abs(self._log(s[0]) - lv))[0]
+        if stop != self._drag_value:
+            self._drag_value = stop
+            if self.on_select:
+                self.on_select(stop)
+
+
+class MemoryMeter(tk.Canvas):
+    """Animated VRAM budget bar: context cache vs expert headroom vs fixed runtime."""
+    def __init__(self, parent, width=480, height=58, outer_bg=CARD):
+        super().__init__(parent, width=width, height=height, bg=outer_bg, highlightthickness=0, bd=0)
+        self._total = 8.0
+        self._cur = {"context": 1.0, "experts": 4.4, "base": 2.6}
+        self._tgt = dict(self._cur)
+        self._from = dict(self._cur)
+        self._anim_start = 0.0
+        self._anim_job = None
+        self._alive = True
+        self.bind("<Destroy>", lambda _e: setattr(self, "_alive", False))
+        self._draw()
+
+    def set_context(self, ctx, total):
+        total = float(total or 0.0)
+        if total <= 0:
+            total = 8.0
+        ctx_gb = max(0.0, int(ctx) * CONTEXT_BYTES_PER_TOKEN / (1024 ** 3))
+        base_gb = max(0.0, CONTEXT_BASE_VRAM_GB - DEFAULT_CONTEXT * CONTEXT_BYTES_PER_TOKEN / (1024 ** 3))
+        avail = max(0.0, total - base_gb)
+        ctx_vis = min(ctx_gb, avail)
+        experts = max(0.0, avail - ctx_gb)
+        self._total = total
+        self._tgt = {"context": ctx_vis, "experts": experts, "base": base_gb, "ctx_real": ctx_gb}
+        self._from = dict(self._cur)
+        self._anim_start = time.time()
+        if not self._anim_job:
+            self._animate()
+
+    def _animate(self):
+        self._anim_job = None
+        if not self._alive:
+            return
+        t = min(1.0, (time.time() - self._anim_start) / 0.22)
+        ease = 1.0 - (1.0 - t) ** 3
+        for k in ("context", "experts", "base"):
+            self._cur[k] = self._from.get(k, 0.0) + (self._tgt.get(k, 0.0) - self._from.get(k, 0.0)) * ease
+        self._draw()
+        if t < 1.0:
+            self._anim_job = self.after(16, self._animate)
+
+    def _draw(self):
+        if not self.winfo_exists():
+            return
+        self.delete("all")
+        w = max(int(float(self["width"])), self.winfo_width() if self.winfo_width() > 1 else 480)
+        h = 58
+        fbold = ("Segoe UI", 9, "bold")
+        self.create_text(0, 15, text=f"{self._total:.1f} GB VRAM", anchor="w", fill=FG, font=fbold)
+        bx0, bx1 = 106, w - 2
+        by0, by1 = 3, 25
+        bw = max(1, bx1 - bx0)
+        fracs = [("context", GREEN_H, "Context"), ("experts", BLUE, "Experts"), ("base", "#30363d", "Base")]
+        total = max(0.01, self._total)
+        x = bx0
+        for key, color, name in fracs:
+            val = max(0.0, self._cur.get(key, 0.0))
+            seg = bw * min(1.0, val / total)
+            if seg <= 0.5:
+                continue
+            x2 = min(bx1, x + seg)
+            if x2 - x > 8:
+                draw_round_rect(self, x, by0, x2, by1, 6, fill=color, outline=color, width=1)
+            else:
+                self.create_rectangle(x, by0, x2, by1, fill=color, outline="")
+            if x2 - x > 46 and key != "base":
+                pct = int(round(val / total * 100))
+                self.create_text((x + x2) / 2, (by0 + by1) / 2, text=f"{pct}%",
+                                 fill="#ffffff" if color == BLUE else BG, font=("Segoe UI", 8, "bold"))
+            x = x2 + 2
+        # legend with real numbers
+        ctx_real = self._tgt.get("ctx_real", self._tgt.get("context", 0.0))
+        experts = self._tgt.get("experts", 0.0)
+        base = self._tgt.get("base", 0.0)
+        lx = 0
+        ly = 43
+        for color, text in ((GREEN_H, f"Context {ctx_real:.1f} GB"), (BLUE, f"Experts {experts:.1f} GB"),
+                            ("#484f58", f"Base {base:.1f} GB")):
+            self.create_rectangle(lx, ly - 4, lx + 9, ly + 5, fill=color, outline="")
+            self.create_text(lx + 15, ly, text=text, anchor="w", fill=MUTED, font=("Segoe UI", 8))
+            lx += 24 + tkfont.Font(font=("Segoe UI", 8)).measure(text)
+
+
+class FitBadge(tk.Canvas):
+    """Rounded fit verdict pill with a softly pulsing status dot."""
+    COLORS = {
+        "ok": (GREEN_H, "#238636", "#12261a"),
+        "warn": (AMBER, "#9e6a03", "#2b2413"),
+        "error": (RED, "#7d2b2b", "#2d1416"),
+    }
+    def __init__(self, parent, outer_bg=CARD):
+        super().__init__(parent, width=180, height=36, bg=outer_bg, highlightthickness=0, bd=0)
+        self._level = "ok"
+        self._text = "FITS"
+        self._pulse = 0
+        self._alive = True
+        self.bind("<Destroy>", lambda _e: setattr(self, "_alive", False))
+        self._tick()
+
+    def set_fit(self, level, text):
+        self._level = level if level in self.COLORS else "ok"
+        self._text = text
+        f = tkfont.Font(font=("Segoe UI", 9, "bold"))
+        w = max(170, 42 + f.measure(text))
+        self.configure(width=min(374, w))
+        self._draw()
+
+    def _tick(self):
+        if not self._alive:
+            return
+        self._pulse = (self._pulse + 1) % 1000
+        self._draw()
+        try:
+            self.after(140, self._tick)
+        except Exception:
+            pass
+
+    def _draw(self):
+        if not self.winfo_exists():
+            return
+        self.delete("all")
+        w = int(float(self["width"]))
+        fg, border, bg = self.COLORS.get(self._level, self.COLORS["ok"])
+        draw_round_rect(self, 1, 1, w - 1, 35, 9, fill=bg, outline=border, width=1)
+        pulse = 0.5 + 0.5 * __import__("math").sin(self._pulse * 0.5)
+        r = 5.0 + 2.0 * pulse
+        self.create_oval(18 - r, 18 - r, 18 + r, 18 + r, outline=border, width=1)
+        self.create_oval(14, 14, 22, 22, fill=fg, outline="")
+        self.create_text(32, 18, text=self._text, anchor="w", fill=fg, font=("Segoe UI", 9, "bold"))
+
+
 class SettingsDialog:
     def __init__(self, app):
         self.app = app
@@ -1594,16 +2074,6 @@ class SettingsDialog:
         self.win.configure(bg=BG)
         self.win.resizable(False, False)
         self.win.transient(app.root)
-        width, height = 520, 430
-        try:
-            self.win.update_idletasks()
-            rx, ry = app.root.winfo_rootx(), app.root.winfo_rooty()
-            rw, rh = app.root.winfo_width(), app.root.winfo_height()
-            x = rx + (rw - width) // 2
-            y = ry + (rh - height) // 2
-        except Exception:
-            x, y = 200, 160
-        self.win.geometry(f"{width}x{height}+{max(0, x)}+{max(0, y)}")
         self.win.protocol("WM_DELETE_WINDOW", self.close)
         self.win.bind("<Escape>", lambda _e: self.close())
         self.win.bind("<Return>", lambda _e: self.save())
@@ -1620,11 +2090,12 @@ class SettingsDialog:
         titles = tk.Frame(head, bg=BG)
         titles.pack(side="left", padx=(12, 0))
         label(titles, "Settings", 17, FG, BG, "bold").pack(anchor="w")
-        label(titles, "Change the port used by the API and monitor.", 9, MUTED, BG).pack(anchor="w", pady=(2, 0))
+        label(titles, "API port, token context and firewall.", 9, MUTED, BG).pack(anchor="w", pady=(2, 0))
 
         card = RoundedCard(body, pad_x=22, pad_y=18, radius=14)
         card.pack(fill="x", pady=(18, 0))
         inner = card.inner
+
         row = tk.Frame(inner, bg=CARD)
         row.pack(fill="x")
         left = tk.Frame(row, bg=CARD)
@@ -1641,29 +2112,62 @@ class SettingsDialog:
         self.entry.bind("<KeyRelease>", lambda _e: self._update_preview())
         self.entry.bind("<FocusIn>", lambda _e: self.entry_wrap.configure(highlightbackground=GREEN_H))
         self.entry.bind("<FocusOut>", lambda _e: self.entry_wrap.configure(highlightbackground=BORDER))
-        self.entry.select_range(0, "end")
 
-        label(inner, "ENDPOINTS", 8, MUTED, CARD, "bold").pack(anchor="w", pady=(18, 6))
+        label(inner, "ENDPOINTS", 8, MUTED, CARD, "bold").pack(anchor="w", pady=(14, 4))
         self.local_lbl = label(inner, "", 9, FG_SOFT, CARD)
         self.local_lbl.pack(anchor="w")
         self.lan_lbl = label(inner, "", 9, FG_SOFT, CARD)
         self.lan_lbl.pack(anchor="w", pady=(3, 0))
         self._update_preview()
 
+        tk.Frame(inner, bg=BORDER, height=1).pack(fill="x", pady=(16, 14))
+
+        ctx_row = tk.Frame(inner, bg=CARD)
+        ctx_row.pack(fill="x")
+        ctx_left = tk.Frame(ctx_row, bg=CARD)
+        ctx_left.pack(side="left", anchor="w")
+        label(ctx_left, "TOKEN CONTEXT", 8, MUTED, CARD, "bold").pack(anchor="w")
+        label(ctx_left, f"{CONTEXT_MIN:,} – {CONTEXT_MAX:,} · prompt + reply", 9, FAINT, CARD).pack(anchor="w", pady=(3, 0))
+        self.ctx_wrap = tk.Frame(ctx_row, bg=CARD2, highlightthickness=1,
+                                 highlightbackground=BORDER, highlightcolor=GREEN_H)
+        self.ctx_wrap.pack(side="right")
+        self.ctx_entry = tk.Entry(self.ctx_wrap, width=10, bg=CARD2, fg=FG, insertbackground=FG,
+                                  relief="flat", bd=0, justify="center", font=("Segoe UI", 14, "bold"))
+        self.ctx_entry.pack(padx=12, pady=8)
+        initial_ctx = configured_ctx(state["config"]) or DEFAULT_CONTEXT
+        self.ctx_entry.insert(0, str(initial_ctx))
+        self.ctx_entry.bind("<KeyRelease>", lambda _e: self._update_ctx_fit())
+        self.ctx_entry.bind("<FocusIn>", lambda _e: self.ctx_wrap.configure(highlightbackground=GREEN_H))
+        self.ctx_entry.bind("<FocusOut>", lambda _e: self.ctx_wrap.configure(highlightbackground=BORDER))
+
+        self.rail = ContextRail(inner, initial_ctx, self._select_ctx, width=480, height=94, outer_bg=CARD)
+        self.rail.pack(fill="x", pady=(4, 0))
+        self.meter = MemoryMeter(inner, width=480, height=58, outer_bg=CARD)
+        self.meter.pack(fill="x", pady=(4, 0))
+
+        fit_row = tk.Frame(inner, bg=CARD)
+        fit_row.pack(fill="x", pady=(6, 0))
+        self.fit_badge = FitBadge(fit_row, outer_bg=CARD)
+        self.fit_badge.pack(side="left")
+        self.ctx_check = CanvasButton(fit_row, "Check fit", self._check_fit, bg=CARD2, hover=CARD_HOVER,
+                                      fg=FG_SOFT, border=BORDER, hover_border=BORDER_HOVER,
+                                      height=34, width=92, radius=9, font=("Segoe UI", 8, "bold"), outer_bg=CARD)
+        self.ctx_check.pack(side="right")
+
         self.fw_var = tk.BooleanVar(value=True)
         self.fw_check = tk.Checkbutton(
             body, text="Update Windows Firewall for LAN access", variable=self.fw_var,
             bg=BG, fg=FG_SOFT, activebackground=BG, activeforeground=FG, selectcolor=CARD2,
             highlightthickness=0, bd=0, font=("Segoe UI", 9), anchor="w", padx=0)
-        self.fw_check.pack(fill="x", pady=(16, 0))
-        label(body, "Changing a running port restarts the engine. Windows asks once to update the firewall.",
-              8, FAINT, BG).pack(anchor="w", pady=(6, 0))
+        self.fw_check.pack(fill="x", pady=(14, 0))
+        label(body, "A running engine reloads to apply changes. Above 262,144 tokens adds RoPE yarn scaling; longer context takes VRAM from the expert cache.",
+              8, FAINT, BG, wraplength=520, justify="left").pack(anchor="w", pady=(6, 0))
 
-        self.err_lbl = label(body, "", 9, RED, BG)
-        self.err_lbl.pack(anchor="w", pady=(12, 0))
+        self.err_lbl = label(body, "", 9, RED, BG, wraplength=520, justify="left", height=2, anchor="nw")
+        self.err_lbl.pack(fill="x", anchor="w", pady=(8, 0))
 
         foot = tk.Frame(body, bg=BG)
-        foot.pack(side="bottom", fill="x", pady=(8, 0))
+        foot.pack(fill="x", pady=(6, 0))
         foot_font = ("Segoe UI", 10, "bold")
         self.cancel_btn = CanvasButton(foot, "Cancel", self.close, bg=CARD2, hover=CARD_HOVER,
                                        fg=FG_SOFT, border=BORDER, hover_border=BORDER_HOVER,
@@ -1676,6 +2180,26 @@ class SettingsDialog:
         self.cancel_btn.configure(width=92)
         self.save_btn.configure(width=132)
 
+        self._update_ctx_fit(initial=True)
+        self.win.update_idletasks()
+        try:
+            card.inner.update_idletasks()
+            card._on_inner()
+        except Exception:
+            pass
+        self.win.update_idletasks()
+        width = 580
+        height = max(600, body.winfo_reqheight() + 44)
+        try:
+            rx, ry = app.root.winfo_rootx(), app.root.winfo_rooty()
+            rw, rh = app.root.winfo_width(), app.root.winfo_height()
+            sw, sh = app.root.winfo_screenwidth(), app.root.winfo_screenheight()
+            x = rx + (rw - width) // 2
+            y = ry + (rh - height) // 2
+            y = max(10, min(y, max(10, sh - height - 50)))
+        except Exception:
+            x, y = 200, 90
+        self.win.geometry(f"{width}x{height}+{max(0, x)}+{max(0, y)}")
         self.win.deiconify()
         self.win.after(80, lambda: apply_dark_titlebar(self.win))
         self.win.after(120, self._focus)
@@ -1698,21 +2222,63 @@ class SettingsDialog:
         self.local_lbl.config(text=f"Local   http://127.0.0.1:{port}/v1")
         self.lan_lbl.config(text=f"LAN     http://{HOST_IP}:{port}/v1")
 
+    def _select_ctx(self, value):
+        self.ctx_entry.delete(0, "end")
+        self.ctx_entry.insert(0, str(value))
+        self._update_ctx_fit()
+
+    def _check_fit(self):
+        self.err_lbl.config(text="")
+        self._update_ctx_fit()
+
+    def _update_ctx_fit(self, initial=False):
+        raw = self.ctx_entry.get().strip()
+        value = int(raw) if raw.isdigit() else None
+        fit = context_fit(value)
+        if value is not None and CONTEXT_MIN <= value <= CONTEXT_MAX:
+            self.rail.set_value(value, animate=not initial)
+            self.meter.set_context(value, fit.get("total", 8.0))
+        self.fit_badge.set_fit(fit["level"], fit.get("short", fit["text"]))
+        self._fit = fit
+        return fit
+
     def save(self):
         raw = self.entry.get().strip()
         if not raw.isdigit() or not valid_port(int(raw)):
             self.err_lbl.config(text="Enter a port number between 1024 and 65535.")
             return
         new_port = int(raw)
-        if new_port == PORT:
+        raw_ctx = self.ctx_entry.get().strip()
+        if not raw_ctx.isdigit():
+            self.err_lbl.config(text="Enter a whole number for token context.")
+            return
+        new_ctx = int(raw_ctx)
+        fit = self._update_ctx_fit()
+        if not fit["fits"]:
+            self.err_lbl.config(text=fit["text"])
+            return
+        old_ctx = configured_ctx(state["config"]) or 0
+        port_changed = new_port != PORT
+        ctx_changed = new_ctx != old_ctx
+        if not port_changed and not ctx_changed:
             self.close()
             return
-        if not port_available(new_port):
+        if port_changed and not port_available(new_port):
             self.err_lbl.config(text=f"Port {new_port} is already in use.")
             return
-        self.win.grab_release()
+        if ctx_changed:
+            try:
+                self.app.save_context(new_ctx)
+            except Exception as exc:
+                self.err_lbl.config(text=f"Could not save context: {exc}")
+                return
+        fw = bool(self.fw_var.get())
+        try:
+            self.win.grab_release()
+        except Exception:
+            pass
         self.close()
-        self.app.apply_port_change(new_port, update_firewall=bool(self.fw_var.get()))
+        self.app.apply_settings_change(new_port, new_ctx, old_ctx, update_firewall=fw)
 
     def close(self):
         try:
