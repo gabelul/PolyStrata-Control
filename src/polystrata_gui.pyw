@@ -1,9 +1,11 @@
 """PolyStrata Control - polished desktop start/stop + model manager for the local LLM."""
+import base64
 import ctypes
 import json
 import os
 import queue
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -19,11 +21,87 @@ BASE = Path(r"E:\AI\PolyStrata\terminal")
 DATA_ROOT = BASE.parent.parent / (BASE.parent.name + "-data")
 PYTHON = BASE / ".venv" / "Scripts" / "python.exe"
 SERVER = BASE / "serve" / "server.py"
-PORT = 8080
+DEFAULT_PORT = 8080
+PORT = DEFAULT_PORT
 HOST_IP = "192.168.18.209"
 NO_WINDOW = 0x08000000
 NEW_CONSOLE = 0x00000010
 LOG = BASE / "strata-gui-server.log"
+SETTINGS_FILE = Path(os.environ.get("APPDATA", str(Path.home()))) / "PolyStrata-Control" / "settings.json"
+
+
+def read_settings():
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def valid_port(value):
+    return isinstance(value, int) and 1024 <= value <= 65535
+
+
+def load_port():
+    try:
+        port = int(read_settings().get("port", DEFAULT_PORT))
+    except Exception:
+        return DEFAULT_PORT
+    return port if valid_port(port) else DEFAULT_PORT
+
+
+def save_port(port):
+    global PORT
+    data = read_settings()
+    data["port"] = int(port)
+    try:
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    PORT = int(port)
+
+
+def port_available(port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", int(port)))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def update_firewall_async(port):
+    """Ask Windows (one UAC prompt) to move the PolyStrata inbound rule to the new port."""
+    if os.name != "nt":
+        return
+
+    def run():
+        inner = (
+            "Get-NetFirewallRule -DisplayName 'PolyStrata*' -ErrorAction SilentlyContinue | "
+            "Remove-NetFirewallRule -ErrorAction SilentlyContinue; "
+            f"New-NetFirewallRule -DisplayName 'PolyStrata {int(port)}' -Direction Inbound "
+            f"-Action Allow -Protocol TCP -LocalPort {int(port)} -Profile Any | Out-Null"
+        )
+        encoded = base64.b64encode(inner.encode("utf-16-le")).decode("ascii")
+        outer = (
+            "Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait "
+            "-ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand',"
+            f"'{encoded}'"
+        )
+        try:
+            subprocess.run(["powershell.exe", "-NoProfile", "-Command", outer],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=NO_WINDOW, timeout=180)
+        except Exception:
+            pass
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+PORT = load_port()
 
 # ---- theme -----------------------------------------------------------------
 BG = "#0d1117"
@@ -92,7 +170,7 @@ ASSET_FLAGS = ("--model", "--native", "--draft-model", "--draft-native", "--mmpr
                "--expert-profile", "--tokenizer", "--tokenizer-dir")
 
 state = {"running": False, "loading": False, "model": "", "ctx": 0, "vram": (0, 0), "ram_free": 0.0,
-         "config": None}
+         "config": None, "status": "STOPPED", "status_msg": "", "log_start": 0}
 q = queue.Queue()
 busy = False
 
@@ -425,6 +503,22 @@ def stop_engine():
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
 
 
+def tail_log_since(pos, max_bytes=8192):
+    """Return new non-empty log lines after byte pos and the updated position."""
+    try:
+        size = LOG.stat().st_size
+        if pos is None or pos < 0 or pos > size:
+            pos = max(0, size - 2000)
+        with open(LOG, "rb") as f:
+            f.seek(pos)
+            data = f.read(max_bytes)
+            new_pos = f.tell()
+        lines = [ln.strip() for ln in data.decode("utf-8", "replace").splitlines() if ln.strip()]
+        return lines, new_pos
+    except Exception:
+        return [], pos
+
+
 def start_engine(path):
     logf = open(LOG, "ab")
     subprocess.Popen([str(PYTHON), str(SERVER), "--engine", "strata", "--config", str(path), "--port", str(PORT)],
@@ -434,6 +528,10 @@ def start_engine(path):
 
 def worker_start():
     global busy
+    try:
+        state["log_start"] = LOG.stat().st_size if LOG.exists() else 0
+    except OSError:
+        state["log_start"] = 0
     q.put(("state", "LOADING", "Starting the engine and loading the model..."))
     try:
         start_engine(state["config"])
@@ -552,6 +650,14 @@ def draw_icon(canvas, kind, x, cy, color):
     elif kind == "search":
         canvas.create_oval(x + 1, cy - 6, x + 9, cy + 2, outline=color, width=2)
         canvas.create_line(x + 8, cy + 1, x + 12, cy + 5, fill=color, width=2)
+    elif kind == "gear":
+        canvas.create_oval(x + 3, cy - 4, x + 11, cy + 4, outline=color, width=2)
+        canvas.create_oval(x + 6, cy - 1, x + 8, cy + 1, outline=color, width=1)
+        for x1, y1, x2, y2 in ((7, cy - 7, 7, cy - 5), (7, cy + 5, 7, cy + 7),
+                               (x - 1, cy, x + 1, cy), (x + 13, cy, x + 11, cy),
+                               (x + 2.5, cy - 4.5, x + 4, cy - 3), (x + 10, cy - 3, x + 11.5, cy - 4.5),
+                               (x + 2.5, cy + 4.5, x + 4, cy + 3), (x + 10, cy + 3, x + 11.5, cy + 4.5)):
+            canvas.create_line(x1, y1, x2, y2, fill=color, width=2)
 
 
 class Badge(tk.Canvas):
@@ -724,12 +830,55 @@ class StatusDot(tk.Canvas):
         super().__init__(parent, width=size, height=size, bg=outer_bg,
                          highlightthickness=0, bd=0)
         self._size = size
-        self.set_color(GREEN_H)
+        self._color = GREEN_H
+        self._pulse = False
+        self._pulse_i = 0
+        self._job = None
+        self._draw()
 
     def set_color(self, color):
-        s = self._size
+        self._color = color
+        self._draw()
+
+    def set_pulse(self, active):
+        active = bool(active)
+        if active == self._pulse:
+            return
+        self._pulse = active
+        if active:
+            self._pulse_i = 0
+            self._tick()
+        else:
+            if self._job is not None:
+                try:
+                    self.after_cancel(self._job)
+                except Exception:
+                    pass
+                self._job = None
+            self._draw()
+
+    def _tick(self):
+        if not self._pulse:
+            return
+        self._pulse_i = (self._pulse_i + 1) % 4
+        self._draw()
+        self._job = self.after(110, self._tick)
+
+    def _draw(self):
         self.delete("all")
-        self.create_oval(s * 0.18, s * 0.18, s * 0.82, s * 0.82, fill=color, outline="")
+        s = self._size
+        c = s / 2.0
+        if self._pulse:
+            phase = (0.0, 0.45, 0.9, 0.45)[self._pulse_i % 4]
+            halo = AMBER if phase > 0.55 else "#5a4214"
+            outer = 3.0 + phase * 2.4
+            self.create_oval(c - outer, c - outer, c + outer, c + outer,
+                             outline=halo, width=1)
+            r = 2.6 + phase * 0.9
+            self.create_oval(c - r, c - r, c + r, c + r, fill=AMBER, outline="")
+        else:
+            self.create_oval(s * 0.18, s * 0.18, s * 0.82, s * 0.82,
+                             fill=self._color, outline="")
 
 
 class StatusPill(tk.Canvas):
@@ -775,11 +924,38 @@ class SegmentedBar(tk.Canvas):
         self.empty = empty
         self.danger = danger
         self.frac = 0.0
+        self.loading = False
+        self._phase = 0
+        self._job = None
         self.bind("<Configure>", lambda e: self._draw())
 
     def set(self, frac):
         self.frac = max(0.0, min(1.0, frac))
         self._draw()
+
+    def set_loading(self, active):
+        active = bool(active)
+        if active == self.loading:
+            return
+        self.loading = active
+        if active:
+            self._phase = 0
+            self._tick()
+        else:
+            if self._job is not None:
+                try:
+                    self.after_cancel(self._job)
+                except Exception:
+                    pass
+                self._job = None
+            self._draw()
+
+    def _tick(self):
+        if not self.loading:
+            return
+        self._phase = (self._phase + 1) % max(1, self.segments)
+        self._draw()
+        self._job = self.after(105, self._tick)
 
     def _draw(self):
         self.delete("all")
@@ -790,6 +966,17 @@ class SegmentedBar(tk.Canvas):
         n = self.segments
         gap = 4
         sw = max(1.0, (w - gap * (n - 1)) / n)
+        if self.loading:
+            head = self._phase % n
+            trail = (AMBER, "#9e6a03", "#5c4308", "#3a2c0d")
+            for i in range(n):
+                x1 = i * (sw + gap)
+                x2 = x1 + sw
+                d = (head - i) % n
+                color = trail[d] if d < len(trail) else self.empty
+                draw_round_rect(self, x1, 0, x2, h, min(3, h / 2.0),
+                                fill=color, outline="")
+            return
         filled = round(self.frac * n)
         color = self.danger if self.frac > 0.9 else self.fill
         for i in range(n):
@@ -1008,6 +1195,11 @@ class App:
         self.pill = StatusPill(head, outer_bg=BG)
         self.pill.pack(side="right")
         self.pill.set_status("STOPPED")
+        self.port_btn = CanvasButton(head, f"Port {PORT}", command=self.open_settings, icon="gear",
+                                     bg=CARD2, hover=CARD_HOVER, fg=FG_SOFT, border=BORDER,
+                                     hover_border=BORDER_HOVER, width=106, height=34, radius=9,
+                                     font=("Segoe UI", 9, "bold"), outer_bg=BG)
+        self.port_btn.pack(side="right", padx=(0, 10))
 
         # model selector
         row = tk.Frame(root, bg=BG)
@@ -1044,6 +1236,8 @@ class App:
 
         self.ram_lbl = label(inner, "System RAM free: —", 10, FG_SOFT, CARD)
         self.ram_lbl.pack(anchor="w")
+        self.log_lbl = tk.Label(inner, text="› Initializing engine...", font=("Consolas", 9),
+                                bg=CARD, fg=MUTED, anchor="w")
 
         # controls
         btns = tk.Frame(root, bg=BG)
@@ -1076,12 +1270,13 @@ class App:
         ep_copy = dict(bg=CARD2, hover=CARD_HOVER, fg=FG_SOFT, border=BORDER,
                        hover_border=BORDER_HOVER, width=30, height=26, radius=7)
         tk.Label(ep, text="LOCAL API", font=lbl_font, bg=CARD, fg=MUTED).grid(row=0, column=0, sticky="w")
-        label(ep, self.local_api_url(), 10, FG, CARD).grid(row=0, column=1, sticky="w", padx=(14, 0))
+        self.local_url_lbl = label(ep, self.local_api_url(), 10, FG, CARD)
+        self.local_url_lbl.grid(row=0, column=1, sticky="w", padx=(14, 0))
         self.copy_local_btn = CanvasButton(ep, "", command=self.copy_local_api, icon="copy", **ep_copy)
         self.copy_local_btn.grid(row=0, column=2, sticky="e", padx=(10, 0))
         tk.Label(ep, text="LAN API", font=lbl_font, bg=CARD, fg=MUTED).grid(row=1, column=0, sticky="w", pady=(8, 0))
-        label(ep, f"{self.lan_api_url()}   ·   Bearer key", 10, FG, CARD).grid(
-            row=1, column=1, sticky="w", padx=(14, 0), pady=(8, 0))
+        self.lan_url_lbl = label(ep, f"{self.lan_api_url()}   ·   Bearer key", 10, FG, CARD)
+        self.lan_url_lbl.grid(row=1, column=1, sticky="w", padx=(14, 0), pady=(8, 0))
         self.copy_lan_btn = CanvasButton(ep, "", command=self.copy_lan_api, icon="copy", **ep_copy)
         self.copy_lan_btn.grid(row=1, column=2, sticky="e", padx=(10, 0), pady=(8, 0))
         tk.Label(ep, text="API KEY", font=lbl_font, bg=CARD, fg=MUTED).grid(row=2, column=0, sticky="w", pady=(8, 0))
@@ -1107,6 +1302,9 @@ class App:
         self.b_copy_all.grid(row=0, column=2, sticky="ew", padx=4)
         self.b_models.grid(row=0, column=3, sticky="ew", padx=(4, 0))
 
+        self._loading_since = 0.0
+        self._load_log_pos = 0
+        self._loading_tick_job = None
         self.apply_status("STOPPED")
         self.set_buttons("STOPPED")
         self.root.after(120, lambda: apply_dark_titlebar(self.root))
@@ -1135,11 +1333,52 @@ class App:
     def apply_status(self, st, msg=None):
         st = st.upper()
         colors = {"RUNNING": GREEN_H, "STOPPED": FAINT, "LOADING": AMBER, "STOPPING": AMBER}
+        pulsing = st in ("LOADING", "STOPPING")
         self.pill.set_status(st)
         self.status_dot.set_color(colors.get(st, FAINT))
+        self.status_dot.set_pulse(pulsing)
+        self.bar.set_loading(pulsing)
+        if pulsing:
+            if self.ram_lbl.winfo_manager():
+                self.ram_lbl.pack_forget()
+            if not self.log_lbl.winfo_manager():
+                self.log_lbl.pack(anchor="w")
+        else:
+            if self.log_lbl.winfo_manager():
+                self.log_lbl.pack_forget()
+            if not self.ram_lbl.winfo_manager():
+                self.ram_lbl.pack(anchor="w")
         self.status_lbl.config(text=st.capitalize())
         if msg is not None:
-            self.msg_lbl.config(text=msg, fg=(AMBER if st in ("LOADING", "STOPPING") else MUTED))
+            self.msg_lbl.config(text=msg, fg=(AMBER if pulsing else MUTED))
+        elif not pulsing:
+            cur = self.msg_lbl.cget("text")
+            if cur.startswith(("Loading model", "Stopping engine", "Restarting engine")):
+                self.msg_lbl.config(text="", fg=MUTED)
+
+    def _loading_tick(self):
+        self._loading_tick_job = None
+        if not state.get("loading"):
+            return
+        st = state.get("status", "")
+        if st == "LOADING":
+            lines, pos = tail_log_since(self._load_log_pos)
+            if lines:
+                self._load_log_pos = pos
+                last = lines[-1]
+                if len(last) > 96:
+                    last = last[:93] + "..."
+                self.log_lbl.config(text="› " + last)
+            elapsed = max(0, int(time.time() - self._loading_since))
+            self.msg_lbl.config(text=f"Loading model... {elapsed}s", fg=AMBER)
+        elif st == "STOPPING":
+            if "Restart" in (state.get("status_msg") or ""):
+                self.msg_lbl.config(text="Restarting engine...", fg=AMBER)
+                self.log_lbl.config(text="› Stopping current engine...")
+            else:
+                self.msg_lbl.config(text="Stopping engine...", fg=AMBER)
+                self.log_lbl.config(text="› Stopping engine...")
+        self._loading_tick_job = self.root.after(400, self._loading_tick)
 
     def set_buttons(self, st):
         is_busy = st in ("LOADING", "STOPPING")
@@ -1187,6 +1426,38 @@ class App:
             self.msg_lbl.config(text="Already running", fg=MUTED)
             return
         run_async(worker_start)
+
+    def refresh_port_ui(self):
+        self.port_btn.text = f"Port {PORT}"
+        self.port_btn._draw()
+        self.local_url_lbl.config(text=self.local_api_url())
+        self.lan_url_lbl.config(text=f"{self.lan_api_url()}   ·   Bearer key")
+
+    def open_settings(self):
+        current = getattr(self, "settings_dialog", None)
+        try:
+            if current is not None and current.win.winfo_exists():
+                current.win.lift()
+                current.win.focus_force()
+                return
+        except Exception:
+            pass
+        self.settings_dialog = SettingsDialog(self)
+
+    def apply_port_change(self, new_port, update_firewall=True):
+        old = PORT
+        save_port(new_port)
+        self.refresh_port_ui()
+        if update_firewall and old != new_port:
+            update_firewall_async(new_port)
+        if state.get("running") and not busy:
+            self.apply_status("STOPPING", f"Port changed to {new_port} · restarting...")
+            run_async(worker_restart)
+        elif state.get("loading") or busy:
+            self.msg_lbl.config(text=f"Port saved as {new_port} · restart to apply", fg=AMBER)
+        else:
+            note = " · approve firewall prompt for LAN" if (update_firewall and old != new_port) else ""
+            self.msg_lbl.config(text=f"Port changed to {new_port}{note}", fg=GREEN_H)
 
     def open_monitor(self):
         webbrowser.open(f"http://127.0.0.1:{PORT}/")
@@ -1250,11 +1521,24 @@ class App:
                 item = q.get_nowait()
                 if item[0] == "state":
                     _, st, msg = item
+                    prev_status = state.get("status", "STOPPED")
+                    state["status"] = st
+                    state["status_msg"] = msg
                     state["loading"] = st in ("LOADING", "STOPPING")
                     if st == "RUNNING":
                         state["running"] = True
                     elif st == "STOPPED":
                         state["running"] = False
+                    if st == "LOADING" and prev_status != "LOADING":
+                        self._loading_since = time.time()
+                        self._load_log_pos = state.get("log_start", 0)
+                        self.log_lbl.config(text="› Initializing engine...")
+                        if self._loading_tick_job is not None:
+                            try:
+                                self.root.after_cancel(self._loading_tick_job)
+                            except Exception:
+                                pass
+                        self._loading_tick_job = self.root.after(350, self._loading_tick)
                     self.apply_status(st, msg)
                     self.update_ctx()
                     self.set_buttons(st)
@@ -1299,6 +1583,146 @@ class App:
     def launch_setup(self, family, name):
         subprocess.Popen(["cmd.exe", "/c", "START-HERE.bat", "--setup", "--family", family],
                          cwd=str(BASE.parent), creationflags=NEW_CONSOLE)
+
+
+class SettingsDialog:
+    def __init__(self, app):
+        self.app = app
+        self.win = tk.Toplevel(app.root)
+        self.win.withdraw()
+        self.win.title("PolyStrata — Settings")
+        self.win.configure(bg=BG)
+        self.win.resizable(False, False)
+        self.win.transient(app.root)
+        width, height = 520, 430
+        try:
+            self.win.update_idletasks()
+            rx, ry = app.root.winfo_rootx(), app.root.winfo_rooty()
+            rw, rh = app.root.winfo_width(), app.root.winfo_height()
+            x = rx + (rw - width) // 2
+            y = ry + (rh - height) // 2
+        except Exception:
+            x, y = 200, 160
+        self.win.geometry(f"{width}x{height}+{max(0, x)}+{max(0, y)}")
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.win.bind("<Escape>", lambda _e: self.close())
+        self.win.bind("<Return>", lambda _e: self.save())
+
+        body = tk.Frame(self.win, bg=BG)
+        body.pack(fill="both", expand=True, padx=28, pady=(22, 20))
+
+        head = tk.Frame(body, bg=BG)
+        head.pack(fill="x")
+        self.icon = tk.Canvas(head, width=38, height=38, bg=BG, highlightthickness=0, bd=0)
+        self.icon.pack(side="left")
+        draw_round_rect(self.icon, 1, 1, 37, 37, 10, fill=CARD2, outline=BORDER, width=1)
+        draw_icon(self.icon, "gear", 12, 19, GREEN_H)
+        titles = tk.Frame(head, bg=BG)
+        titles.pack(side="left", padx=(12, 0))
+        label(titles, "Settings", 17, FG, BG, "bold").pack(anchor="w")
+        label(titles, "Change the port used by the API and monitor.", 9, MUTED, BG).pack(anchor="w", pady=(2, 0))
+
+        card = RoundedCard(body, pad_x=22, pad_y=18, radius=14)
+        card.pack(fill="x", pady=(18, 0))
+        inner = card.inner
+        row = tk.Frame(inner, bg=CARD)
+        row.pack(fill="x")
+        left = tk.Frame(row, bg=CARD)
+        left.pack(side="left", anchor="w")
+        label(left, "SERVER PORT", 8, MUTED, CARD, "bold").pack(anchor="w")
+        label(left, "1024 – 65535", 9, FAINT, CARD).pack(anchor="w", pady=(3, 0))
+        self.entry_wrap = tk.Frame(row, bg=CARD2, highlightthickness=1,
+                                   highlightbackground=BORDER, highlightcolor=GREEN_H)
+        self.entry_wrap.pack(side="right")
+        self.entry = tk.Entry(self.entry_wrap, width=8, bg=CARD2, fg=FG, insertbackground=FG,
+                              relief="flat", bd=0, justify="center", font=("Segoe UI", 14, "bold"))
+        self.entry.pack(padx=12, pady=8)
+        self.entry.insert(0, str(PORT))
+        self.entry.bind("<KeyRelease>", lambda _e: self._update_preview())
+        self.entry.bind("<FocusIn>", lambda _e: self.entry_wrap.configure(highlightbackground=GREEN_H))
+        self.entry.bind("<FocusOut>", lambda _e: self.entry_wrap.configure(highlightbackground=BORDER))
+        self.entry.select_range(0, "end")
+
+        label(inner, "ENDPOINTS", 8, MUTED, CARD, "bold").pack(anchor="w", pady=(18, 6))
+        self.local_lbl = label(inner, "", 9, FG_SOFT, CARD)
+        self.local_lbl.pack(anchor="w")
+        self.lan_lbl = label(inner, "", 9, FG_SOFT, CARD)
+        self.lan_lbl.pack(anchor="w", pady=(3, 0))
+        self._update_preview()
+
+        self.fw_var = tk.BooleanVar(value=True)
+        self.fw_check = tk.Checkbutton(
+            body, text="Update Windows Firewall for LAN access", variable=self.fw_var,
+            bg=BG, fg=FG_SOFT, activebackground=BG, activeforeground=FG, selectcolor=CARD2,
+            highlightthickness=0, bd=0, font=("Segoe UI", 9), anchor="w", padx=0)
+        self.fw_check.pack(fill="x", pady=(16, 0))
+        label(body, "Changing a running port restarts the engine. Windows asks once to update the firewall.",
+              8, FAINT, BG).pack(anchor="w", pady=(6, 0))
+
+        self.err_lbl = label(body, "", 9, RED, BG)
+        self.err_lbl.pack(anchor="w", pady=(12, 0))
+
+        foot = tk.Frame(body, bg=BG)
+        foot.pack(side="bottom", fill="x", pady=(8, 0))
+        foot_font = ("Segoe UI", 10, "bold")
+        self.cancel_btn = CanvasButton(foot, "Cancel", self.close, bg=CARD2, hover=CARD_HOVER,
+                                       fg=FG_SOFT, border=BORDER, hover_border=BORDER_HOVER,
+                                       height=40, radius=10, font=("Segoe UI", 10), outer_bg=BG)
+        self.save_btn = CanvasButton(foot, "Save & Apply", self.save, bg=GREEN, hover=GREEN_H,
+                                     fg="#ffffff", border=GREEN, hover_border=GREEN_H,
+                                     height=40, radius=10, font=foot_font, outer_bg=BG)
+        self.cancel_btn.pack(side="right", ipadx=0)
+        self.save_btn.pack(side="right", padx=(0, 8))
+        self.cancel_btn.configure(width=92)
+        self.save_btn.configure(width=132)
+
+        self.win.deiconify()
+        self.win.after(80, lambda: apply_dark_titlebar(self.win))
+        self.win.after(120, self._focus)
+        try:
+            self.win.grab_set()
+        except Exception:
+            pass
+
+    def _focus(self):
+        try:
+            self.entry.focus_force()
+            self.entry.select_range(0, "end")
+            self.entry.icursor("end")
+        except Exception:
+            pass
+
+    def _update_preview(self):
+        raw = self.entry.get().strip()
+        port = raw if raw.isdigit() and len(raw) <= 5 else "…"
+        self.local_lbl.config(text=f"Local   http://127.0.0.1:{port}/v1")
+        self.lan_lbl.config(text=f"LAN     http://{HOST_IP}:{port}/v1")
+
+    def save(self):
+        raw = self.entry.get().strip()
+        if not raw.isdigit() or not valid_port(int(raw)):
+            self.err_lbl.config(text="Enter a port number between 1024 and 65535.")
+            return
+        new_port = int(raw)
+        if new_port == PORT:
+            self.close()
+            return
+        if not port_available(new_port):
+            self.err_lbl.config(text=f"Port {new_port} is already in use.")
+            return
+        self.win.grab_release()
+        self.close()
+        self.app.apply_port_change(new_port, update_firewall=bool(self.fw_var.get()))
+
+    def close(self):
+        try:
+            self.win.grab_release()
+        except Exception:
+            pass
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
 
 
 class ThinScrollbar(tk.Canvas):
