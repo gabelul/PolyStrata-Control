@@ -1,6 +1,6 @@
 # PolyStrata Control
 
-A small dark Windows desktop app for running a local PolyStrata / Inkling 2 Mini LLM without living in the terminal.
+A small dark Windows panel for running a local PolyStrata / Inkling 2 Mini model without living in a terminal.
 
 <p align="center">
   <a href="https://www.python.org/"><img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white"></a>
@@ -17,125 +17,65 @@ A small dark Windows desktop app for running a local PolyStrata / Inkling 2 Mini
 
 ## Why I built it
 
-PolyStrata's engine works. The routine around it was the annoying part.
+PolyStrata's engine works. Running it every day from PowerShell got old.
 
-On this machine (RTX 2070 SUPER with 8 GB VRAM, 32 GB RAM, i7-8700K) a local Inkling 2 Mini install means a 13 GB GGUF, tokenizer files and a Python server. A cold load can sit at "still starting" for a minute or two. Switching models meant stopping the right process, picking another config and waiting again. Changing the port meant editing the launch command and remembering the firewall rule. Deleting a model meant working out which folders and tokenizer pack belonged to which run config before touching anything.
+On my machine (RTX 2070 SUPER, 8 GB VRAM, 32 GB RAM, i7-8700K), a local Inkling 2 Mini install is a 13 GB GGUF, tokenizer files and a Python server. Cold loads take a minute or two. Switching models meant stopping the right process, picking another config and waiting again. Changing the port meant editing launch commands and remembering the firewall rule. Deleting a model meant working out which folders belonged to which config before touching anything.
 
-I did that from PowerShell for a while, then decided the desktop deserved a proper panel. PolyStrata Control is the tool I wanted within reach: start, stop and restart the engine, see what it is doing while it loads, switch installed models, copy the API details, change the port and remove old weights without guessing.
-
-It is built for one machine's PolyStrata layout, not as a universal installer. The paths and LAN IP are constants at the top of the source (see [Local configuration](#local-configuration)), so adapting it to another box takes a couple of edits and a rebuild.
-
-> [!NOTE]
-> This repository contains the control panel only. PolyStrata, the engine binaries and model weights are separate and keep their own licenses.
+So I wrapped that routine in a Tkinter panel: start, stop and restart the engine, watch the load as it happens, switch installed models, copy the API details, change the port and delete old weights without guessing. It is built around my PolyStrata install path, not as a universal installer.
 
 ## What it does
 
-| Area | What it does |
-| --- | --- |
-| Engine control | Start, Stop and Restart the local server, with a live status pill and buttons that lock while a request is in flight. |
-| Model switcher | Reads installed `terminal\strata-*.json` run configs and switches models from the header. If the engine is running, it restarts on the new model. |
-| Loading screen | Pulsing amber dot, moving segment sweep, elapsed timer and a live tail of the engine log while the model warms up. The status card switches back to GPU and RAM numbers once it is ready. |
-| GPU and memory readouts | Segmented VRAM bar from `nvidia-smi`, plus free system RAM from `GlobalMemoryStatusEx`. |
-| Endpoints and clipboard | Local API, LAN API and masked API key rows with per-row copy buttons. **Copy All** puts both API URLs, the key and the monitor URL on the clipboard in one go. |
-| Port settings | Change the API port, preview the new local and LAN URLs, catch invalid or busy ports, save the choice and restart a running engine. Optional Windows Firewall update for LAN access. |
-| Model library | Search and filter a 16-family catalog with fit badges for this 8 GB card, plus install shortcuts that open PolyStrata's setup console. |
-| Safe model deletion | Shows the exact files and directories to remove, how much space they free, keeps anything shared with another installed model and refuses to delete the model that is running or loading. |
+- Start, stop and restart the local server, with buttons that lock while a request is in flight.
+- Switch models from installed `terminal\strata-*.json` run configs; a running engine restarts on the new model.
+- Show loading progress with a pulsing dot, moving segment bar, elapsed timer and one live line from `strata-gui-server.log`, then switch back to VRAM and free-RAM readouts.
+- Copy Local API, LAN API and masked API key from the endpoints card, or hit **Copy All** for both URLs, the key and the monitor URL in one go.
+- Change the API port from Settings, with endpoint preview, busy-port check, optional firewall update and an engine restart.
+- Browse a 16-family model library with fit estimates for this 8 GB card and install shortcuts that open PolyStrata's setup console.
+- Delete installed models safely: the plan shows every path and how much space it frees, keeps units shared with other configs and blocks the running or loading model.
 
 ## Screens
 
 | Loading state | Model library |
 | --- | --- |
-| <img src="docs/screenshots/loading.png" alt="PolyStrata Control loading screen with live log tail and elapsed timer" width="380"> | <img src="docs/screenshots/models.png" alt="PolyStrata model library with installed models, fit badges and safe delete buttons" width="430"> |
-| **Port settings** | **Design mockup** |
-| <img src="docs/screenshots/settings.png" alt="PolyStrata port settings dialog with endpoint preview and firewall option" width="380"> | <img src="docs/mockup.png" alt="Original dark UI mockup for PolyStrata Control" width="430"> |
+| <img src="docs/screenshots/loading.png" alt="Loading screen with live log tail and elapsed timer" width="380"> | <img src="docs/screenshots/models.png" alt="Model library with installed models and safe delete buttons" width="430"> |
+
+Settings and the original mockup are in `docs/screenshots/settings.png` and `docs/mockup.png`.
 
 ## Quick start
 
-A prebuilt one-file executable is included at `dist\PolyStrata.exe`.
+1. Install PolyStrata under `E:\AI\PolyStrata` with its `.venv`, `serve\server.py` and `terminal\strata-*.json` configs. Models live in the sibling `E:\AI\PolyStrata-data`, under `models\<name>` and `packs\<name>`.
+2. Run `dist\PolyStrata.exe` or the **PolyStrata Control** desktop shortcut.
+3. Hit **Start**. The loading card shows elapsed time and the latest engine log line while it warms up.
+4. Once the pill turns green, the API is at `http://127.0.0.1:8080/v1`, the monitor is at `http://127.0.0.1:8080/`, and the LAN URL sits in the endpoints card.
 
-1. Install PolyStrata and a model under `E:\AI\PolyStrata`. The app expects the engine in
-   `E:\AI\PolyStrata\terminal` with its `.venv`, `serve\server.py` and `strata-*.json` run configs.
-   Model assets live in the sibling `E:\AI\PolyStrata-data` folder, split into `models\<name>` and
-   `packs\<name>`.
-2. Launch the **PolyStrata Control** desktop or Start Menu shortcut, or run `dist\PolyStrata.exe`.
-3. Click **Start**. A cold load can take a minute or two; the loading card shows elapsed time and
-   the latest line from `strata-gui-server.log`.
-4. When the pill turns green, the local API is on `http://127.0.0.1:8080/v1` and the monitor is at
-   `http://127.0.0.1:8080/`. The LAN address is shown in the endpoints card.
-
-On this machine the loaded Inkling 2 Mini UD-Q3_K_XL model used about 5.9–6.0 GB of 8 GB VRAM and
-left roughly 10 GB of RAM free. Cold loads and port-change restarts took between roughly 70 and
-133 seconds in testing.
-
-## How it fits together
+## How it works
 
 ```mermaid
 flowchart LR
-    GUI["PolyStrata Control\nTkinter GUI"] -->|starts and stops| Server["serve/server.py"]
+    GUI["PolyStrata Control\nTkinter GUI"] -->|start / stop| Server["serve/server.py"]
     Server --> Engine["strata-poly.exe"]
-    GUI -->|reads model list and API key| Config["terminal/strata-*.json"]
+    GUI -->|reads models and key| Config["terminal/strata-*.json"]
     GUI -->|tails while loading| Log["strata-gui-server.log"]
     GUI -->|reads and saves port| Settings["%APPDATA%\PolyStrata-Control\settings.json"]
-    GUI -->|checks /v1/models and GPU| Server
 ```
 
-The GUI launches the engine through PolyStrata's virtualenv Python:
+The app starts the engine through `.venv\Scripts\python.exe serve\server.py --engine strata --config <config> --port <port>`. Installed models come from `terminal\strata-*.json`; context size comes from `--max-context`, and model folders are resolved from the same config. The chosen port lives in `settings.json`, which `cli\polyctl.ps1` reads too.
 
-```text
-.venv\Scripts\python.exe serve\server.py --engine strata --config <run-config> --port <port>
-```
-
-It discovers installed models by scanning `terminal\strata-*.json` and reads the context size from
-`--max-context` in the selected config. Model paths are resolved from the same config, collapsed to
-the `models\<name>` and `packs\<name>` units under `PolyStrata-data`, and checked against every other
-installed config before anything is deleted.
-
-There are no runtime dependencies beyond the Python standard library and Tk. PyInstaller packages
-the whole thing into the one-file `PolyStrata.exe`.
-
-### Why Tkinter?
-
-Because the alternative was shipping a browser for a button panel. Tkinter keeps the binary around
-12.6 MB, starts quickly and needs nothing installed on the target machine. The rounded cards, pills,
-segmented bar, icons and thin scrollbar are drawn on Tk canvases; the title bar uses Windows 11 DWM
-attributes to match the dark UI.
+Tkinter keeps the build at one ~12.6 MB exe with no browser runtime or extra packages. Cards, pills, icons, scrollbars and the segmented VRAM bar are drawn on Tk canvases; the title bar uses Windows 11 DWM dark attributes.
 
 ## Changing the port
 
-Click the **Port 8080** chip next to the status pill. The settings dialog:
+Click the **Port 8080** chip. Settings accepts ports 1024–65535, rejects a port in use, previews the new local and LAN URLs, saves the choice and restarts a running engine. The optional firewall tick replaces the inbound `PolyStrata <port>` rule and asks for UAC approval once.
 
-- accepts ports from `1024` to `65535` and rejects a port that is already in use;
-- previews the local and LAN endpoint URLs as you type;
-- writes the choice to `%APPDATA%\PolyStrata-Control\settings.json`;
-- restarts a running engine on the new port;
-- optionally replaces the `PolyStrata <port>` inbound Windows Firewall rule. Windows asks for UAC
-  approval once.
+## Managing models
 
-The settings file is shared with the CLI, so `polyctl.ps1` and its wrappers pick up the same port.
+**Models…** lists installed models with their config, disk usage and a Delete button, then a searchable, filterable catalog of 16 families with FIT / TIGHT / TOO BIG estimates for this machine. Install opens PolyStrata's setup console.
 
-## Managing models safely
+Deletion builds a plan from the run config's arguments and path fields, so it covers GGUF or sharded weights, tokenizer pack, draft files, config and log. Confirmation lists each path and the total freed; assets go before the config so a failed delete leaves the model usable. Anything another installed config references is skipped.
 
-Open **Models…** from the footer to see what is installed and what else PolyStrata can run on this
-machine.
+## CLI and build
 
-The installed section lists each model with its run config, on-disk size and a red Delete button.
-The size comes from a deletion plan that walks the config's arguments and path fields, so it covers
-the GGUF or sharded weights, tokenizer pack, draft files, run config and log rather than guessing
-from folder names.
-
-The catalog below covers 16 families, from Inkling 2 Mini, Qwen3.6 and Gemma 4 to LFM2.5, Flint,
-Clover, Ornith, Tiel, MiniCPM-V, Groot, Kolibri and Qwen4, plus heavier models marked as too big for
-this box. Fit badges are estimates for the 8 GB VRAM / 32 GB RAM target, not guarantees. Search
-filters both sections, and the All / Installed / Fits chips narrow the view.
-
-Deleting opens a confirmation dialog that lists every path and size, the total space to free, and
-any files skipped because another installed config still references them. Assets are removed before
-the run config and log, so a failed deletion leaves the config in place and the model usable. A
-model that is currently running or loading is blocked until you stop it.
-
-## Companion CLI
-
-The same PowerShell controller is included under `cli/` for terminal and SSH use:
+The companion CLI under `cli/` uses the same settings file:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File cli\polyctl.ps1 status
@@ -143,75 +83,34 @@ powershell -ExecutionPolicy Bypass -File cli\polyctl.ps1 start
 powershell -ExecutionPolicy Bypass -File cli\polyctl.ps1 stop
 ```
 
-`poly-start.cmd`, `poly-stop.cmd` and `poly-status.cmd` are thin PATH-friendly wrappers around it.
-Copies of the CLI files also live in `C:\Users\gabif\bin` on this machine for SSH sessions.
+`poly-status.cmd`, `poly-start.cmd` and `poly-stop.cmd` are PATH-friendly wrappers. Copies also sit in `C:\Users\gabif\bin` on this machine for SSH.
 
-## Build from source
-
-Requires Windows and Python with Tkinter. Tested with Python 3.15 and Tk 9.0; the source also runs
-under Python 3.12 with Tk 8.6.
+Rebuild the exe with:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
-The build script creates a temporary `.venv-build`, installs PyInstaller, stops any running
-`PolyStrata` process and writes `dist\PolyStrata.exe` (one file, no console window, icon embedded).
-Pass `-Python C:\path\to\python.exe` to pick an interpreter.
+The script creates a temporary `.venv-build`, installs PyInstaller, stops any running `PolyStrata` process and writes `dist\PolyStrata.exe`. Tested on Python 3.15 with Tk 9.0; the source also runs on Python 3.12 with Tk 8.6.
 
-Run from source while working on the UI:
+## Notes
 
-```powershell
-pythonw src\polystrata_gui.pyw
-```
+- Machine-specific constants sit at the top of `src/polystrata_gui.pyw`: `BASE`, `HOST_IP`, `DEFAULT_PORT`. `DATA_ROOT` is derived from `BASE` as `<parent>\<parent-name>-data`, so moving the engine moves the data folder with it. Edit and rebuild if your paths differ.
+- The run config binds the engine to `0.0.0.0` and the optional firewall rule opens it to the LAN. The API still needs the Bearer key. Keep it on a trusted network, or leave the firewall box unticked.
+- Deletion is permanent. Fit badges are estimates for 8 GB VRAM / 32 GB RAM, not guarantees.
+- Not affiliated with PolyStrata or the model authors. Code is MIT, see [LICENSE](LICENSE).
 
-Capture a running window for the docs:
+---
 
-```powershell
-python scripts\shot_gui.py PolyStrata docs\screenshots\polystrata_ui_current.png
-```
+## Related
 
-## Repository layout
+More Booplex tools for agents that care about quality:
 
-```text
-src/polystrata_gui.pyw   Tkinter application source (single file)
-assets/polystrata.ico    Multi-size application icon
-scripts/build.ps1        Rebuild dist/PolyStrata.exe with PyInstaller
-scripts/shot_gui.py      Dev helper: capture a window with PrintWindow
-cli/                     PowerShell controller and thin wrappers
-docs/mockup.png          Original UI design mockup
-docs/screenshots/        App, loading, model library and Settings captures
-dist/PolyStrata.exe      Prebuilt one-file executable
-LICENSE                  MIT
-```
+- **[slopbuster](https://github.com/gabelul/slopbuster)** — AI text humanizer. 100+ patterns, two-pass audit, three-tier scoring. Makes AI-generated prose, code comments, and academic writing sound human.
+- **[pixelslop](https://github.com/gabelul/pixelslop)** — Design-quality scanner. Opens real pages in Playwright, measures actual pixels, catches visual AI slop.
+- **[pixeltamer](https://github.com/gabelul/pixeltamer-gpt-image-skill)** — Generate, edit, and compose images with gpt-image-2. Prompting doctrine, multiple backends, and recipes that work.
+- **[stitch-kit](https://github.com/gabelul/stitch-kit)** — Design superpowers for coding agents. 35 skills for ideation, generation, and production conversion via Google Stitch MCP.
 
-## Local configuration
+---
 
-The machine-specific constants sit at the top of `src/polystrata_gui.pyw`:
-
-```python
-BASE = Path(r"E:\AI\PolyStrata\terminal")
-HOST_IP = "192.168.18.209"
-DEFAULT_PORT = 8080
-```
-
-`DATA_ROOT` is derived from `BASE` as `<BASE.parent>\<BASE.parent.name>-data` (for example
-`E:\AI\PolyStrata-data`), so changing the engine path moves the data folder with it. Update
-`HOST_IP` if the LAN address changes, then rebuild the exe. The chosen port is not compiled in; it
-lives in `%APPDATA%\PolyStrata-Control\settings.json`.
-
-## Notes and caveats
-
-- **LAN exposure:** the run config binds the engine to `0.0.0.0` and the app can open an inbound
-  firewall rule so other devices can reach it. The API still requires the Bearer key from the run
-  config. Keep it on a trusted network, or untick the firewall update in Settings for local-only use.
-- **Deletion is permanent:** the confirmation dialog is there for a reason. The code only removes
-  paths under the derived `PolyStrata-data` root and skips units shared with other installed configs,
-  but it cannot undo a confirmed delete.
-- **Fit badges are estimates:** they reflect the 8 GB VRAM / 32 GB RAM machine this was built on.
-  Quantization, context size and other workloads can shift the result.
-- The app is not affiliated with PolyStrata or the model authors.
-
-## License
-
-[MIT](LICENSE)
+Built by Gabi @ [Booplex.com](https://booplex.com) — because a local model deserves a proper control panel, not another terminal tab. MIT.
