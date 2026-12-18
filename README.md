@@ -11,8 +11,8 @@ Dark desktop control panel for the local PolyStrata / Inkling 2 Mini LLM engine.
 - Segmented GPU VRAM bar, free system RAM readout, run status pill
 - Model dropdown populated from installed `E:\AI\PolyStrata\terminal\strata-*.json` configs
 - Model picker switches models and restarts the engine if it is already running
-- Endpoints card (local API, LAN API, masked API key + copy button)
-- Open Monitor, Copy API Key and Models footer actions
+- Endpoints card (local API, LAN API, masked API key) with a copy button on every row
+- Open Monitor, Copy API Key, Copy All and Models footer actions; Copy All copies both API URLs, the API key and the monitor URL
 - Scrollable Models dialog listing supported families with fit badges and install buttons
 
 ## Layout

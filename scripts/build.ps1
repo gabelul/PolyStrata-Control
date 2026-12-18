@@ -30,6 +30,9 @@ $spec = Join-Path $repo 'build'
 
 & $bpy -m pip install --disable-pip-version-check -q pyinstaller
 
+Get-Process PolyStrata -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Milliseconds 400
+
 & $bpy -m PyInstaller --noconfirm --clean --onefile --noconsole `
     --name PolyStrata `
     --icon $icon `

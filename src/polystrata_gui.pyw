@@ -795,34 +795,39 @@ class App:
         ep = ec.inner
         ep.grid_columnconfigure(1, weight=1)
         lbl_font = ("Segoe UI", 8, "bold")
+        ep_copy = dict(bg=CARD2, hover=CARD_HOVER, fg=FG_SOFT, border=BORDER,
+                       hover_border=BORDER_HOVER, width=30, height=26, radius=7)
         tk.Label(ep, text="LOCAL API", font=lbl_font, bg=CARD, fg=MUTED).grid(row=0, column=0, sticky="w")
-        label(ep, f"http://127.0.0.1:{PORT}/v1", 10, FG, CARD).grid(row=0, column=1, sticky="w", padx=(14, 0))
-        tk.Label(ep, text="LAN API", font=lbl_font, bg=CARD, fg=MUTED).grid(row=1, column=0, sticky="w", pady=(10, 0))
-        label(ep, f"http://{HOST_IP}:{PORT}/v1   ·   Bearer key", 10, FG, CARD).grid(
-            row=1, column=1, sticky="w", padx=(14, 0), pady=(10, 0))
-        tk.Label(ep, text="API KEY", font=lbl_font, bg=CARD, fg=MUTED).grid(row=2, column=0, sticky="w", pady=(10, 0))
+        label(ep, self.local_api_url(), 10, FG, CARD).grid(row=0, column=1, sticky="w", padx=(14, 0))
+        self.copy_local_btn = CanvasButton(ep, "", command=self.copy_local_api, icon="copy", **ep_copy)
+        self.copy_local_btn.grid(row=0, column=2, sticky="e", padx=(10, 0))
+        tk.Label(ep, text="LAN API", font=lbl_font, bg=CARD, fg=MUTED).grid(row=1, column=0, sticky="w", pady=(8, 0))
+        label(ep, f"{self.lan_api_url()}   ·   Bearer key", 10, FG, CARD).grid(
+            row=1, column=1, sticky="w", padx=(14, 0), pady=(8, 0))
+        self.copy_lan_btn = CanvasButton(ep, "", command=self.copy_lan_api, icon="copy", **ep_copy)
+        self.copy_lan_btn.grid(row=1, column=2, sticky="e", padx=(10, 0), pady=(8, 0))
+        tk.Label(ep, text="API KEY", font=lbl_font, bg=CARD, fg=MUTED).grid(row=2, column=0, sticky="w", pady=(8, 0))
         self.key_lbl = label(ep, "••••••••••••••••••••", 10, FG_SOFT, CARD)
-        self.key_lbl.grid(row=2, column=1, sticky="w", padx=(14, 0), pady=(10, 0))
-        self.copy_icon_btn = CanvasButton(ep, "", command=self.copy_key, icon="copy",
-                                          bg=CARD2, hover=CARD_HOVER, fg=FG_SOFT,
-                                          border=BORDER, hover_border=BORDER_HOVER,
-                                          width=34, height=32, radius=8)
-        self.copy_icon_btn.grid(row=2, column=2, sticky="e", padx=(10, 0), pady=(6, 0))
+        self.key_lbl.grid(row=2, column=1, sticky="w", padx=(14, 0), pady=(8, 0))
+        self.copy_icon_btn = CanvasButton(ep, "", command=self.copy_key, icon="copy", **ep_copy)
+        self.copy_icon_btn.grid(row=2, column=2, sticky="e", padx=(10, 0), pady=(8, 0))
 
         # footer
         foot = tk.Frame(root, bg=BG)
         foot.pack(fill="x", padx=30, pady=(16, 20))
-        for col in range(3):
+        for col in range(4):
             foot.grid_columnconfigure(col, weight=1, uniform="footer")
         foot_font = ("Segoe UI", 10)
         foot_btn = dict(bg="#141a22", hover=CARD_HOVER, fg=FG, border=BORDER,
                         hover_border=BORDER_HOVER, height=40, radius=10, font=foot_font)
         self.b_monitor = CanvasButton(foot, "Open Monitor", self.open_monitor, icon="external", **foot_btn)
         self.b_copy = CanvasButton(foot, "Copy API Key", self.copy_key, icon="copy", **foot_btn)
+        self.b_copy_all = CanvasButton(foot, "Copy All", self.copy_all, icon="copy", **foot_btn)
         self.b_models = CanvasButton(foot, "Models…", self.open_models, icon="cube", **foot_btn)
-        self.b_monitor.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        self.b_copy.grid(row=0, column=1, sticky="ew", padx=6)
-        self.b_models.grid(row=0, column=2, sticky="ew", padx=(6, 0))
+        self.b_monitor.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.b_copy.grid(row=0, column=1, sticky="ew", padx=4)
+        self.b_copy_all.grid(row=0, column=2, sticky="ew", padx=4)
+        self.b_models.grid(row=0, column=3, sticky="ew", padx=(4, 0))
 
         self.apply_status("STOPPED")
         self.set_buttons("STOPPED")
@@ -872,17 +877,44 @@ class App:
     def open_monitor(self):
         webbrowser.open(f"http://127.0.0.1:{PORT}/")
 
-    def copy_key(self):
-        key = self.cfg().get("api_key", "")
+    def local_api_url(self):
+        return f"http://127.0.0.1:{PORT}/v1"
+
+    def lan_api_url(self):
+        return f"http://{HOST_IP}:{PORT}/v1"
+
+    def api_key(self):
+        return self.cfg().get("api_key", "")
+
+    def copy_text(self, text, what):
         self.root.clipboard_clear()
-        self.root.clipboard_append(key)
-        self.msg_lbl.config(text="API key copied to clipboard", fg=GREEN_H)
+        self.root.clipboard_append(text)
+        self.root.update_idletasks()
+        self.msg_lbl.config(text=f"{what} copied to clipboard", fg=GREEN_H)
 
         def reset_msg():
-            if self.msg_lbl.cget("text").startswith("API key copied"):
+            if self.msg_lbl.cget("text").startswith(f"{what} copied"):
                 self.msg_lbl.config(text="", fg=MUTED)
 
         self.root.after(2500, reset_msg)
+
+    def copy_key(self):
+        self.copy_text(self.api_key(), "API key")
+
+    def copy_local_api(self):
+        self.copy_text(self.local_api_url(), "Local API URL")
+
+    def copy_lan_api(self):
+        self.copy_text(self.lan_api_url(), "LAN API URL")
+
+    def copy_all(self):
+        text = "\n".join([
+            f"Local API: {self.local_api_url()}",
+            f"LAN API: {self.lan_api_url()}",
+            f"API Key: {self.api_key()}",
+            f"Monitor: http://127.0.0.1:{PORT}/",
+        ])
+        self.copy_text(text, "All endpoints")
 
     def on_model_change(self, name):
         path = self.cfg_names.get(name)
