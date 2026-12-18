@@ -1,6 +1,6 @@
 # PolyStrata Control
 
-A small dark Windows panel for running a local PolyStrata / Inkling 2 Mini model without living in a terminal.
+A small dark Windows panel for running PolyStrata / Inkling 2 Mini on my old desktop PC, without living in a terminal. I drive the same local server from the Windows box and from my Mac.
 
 <p align="center">
   <a href="https://www.python.org/"><img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white"></a>
@@ -19,9 +19,9 @@ A small dark Windows panel for running a local PolyStrata / Inkling 2 Mini model
 
 PolyStrata's engine works. Running it every day from PowerShell got old.
 
-On my machine (RTX 2070 SUPER, 8 GB VRAM, 32 GB RAM, i7-8700K), a local Inkling 2 Mini install is a 13 GB GGUF, tokenizer files and a Python server. Cold loads take a minute or two. Switching models meant stopping the right process, picking another config and waiting again. Changing the port meant editing launch commands and remembering the firewall rule. Deleting a model meant working out which folders belonged to which config before touching anything.
+The model lives on my old Windows desktop PC (i7-8700K, RTX 2070 SUPER, 8 GB VRAM, 32 GB RAM). There, a local Inkling 2 Mini install is a 13 GB GGUF, tokenizer files and a Python server. Cold loads take a minute or two. Switching models meant stopping the right process, picking another config and waiting again. Changing the port meant editing launch commands and remembering the firewall rule. Deleting a model meant working out which folders belonged to which config before touching anything.
 
-So I wrapped that routine in a Tkinter panel: start, stop and restart the engine, watch the load as it happens, switch installed models, copy the API details, change the port and delete old weights without guessing. It is built around my PolyStrata install path, not as a universal installer.
+So I wrapped that routine in a Tkinter panel: start, stop and restart the engine, watch the load as it happens, switch installed models, copy the API details, change the port and delete old weights without guessing. The panel is for the old desktop; the Mac reaches the same server over the LAN using the LAN URL and Bearer key. It is built around my PolyStrata install path, not as a universal installer.
 
 ## What it does
 
@@ -48,7 +48,7 @@ The Settings capture is in `docs/screenshots/settings.png`; the original and con
 1. Install PolyStrata under `E:\AI\PolyStrata` with its `.venv`, `serve\server.py` and `terminal\strata-*.json` configs. Models live in the sibling `E:\AI\PolyStrata-data`, under `models\<name>` and `packs\<name>`.
 2. Run `dist\PolyStrata.exe` or the **PolyStrata Control** desktop shortcut.
 3. Hit **Start**. The loading card shows elapsed time and the latest engine log line while it warms up.
-4. Once the pill turns green, the API is at `http://127.0.0.1:8080/v1`, the monitor is at `http://127.0.0.1:8080/`, and the LAN URL sits in the endpoints card.
+4. Once the pill turns green, the API is at `http://127.0.0.1:8080/v1`, the monitor is at `http://127.0.0.1:8080/`, and the LAN URL sits in the endpoints card for the Mac or other devices.
 
 ## How it works
 
@@ -103,7 +103,7 @@ The script creates a temporary `.venv-build`, installs PyInstaller, stops any ru
 - The run config binds the engine to `0.0.0.0` and the optional firewall rule opens it to the LAN. The API still needs the Bearer key. Keep it on a trusted network, or leave the firewall box unticked.
 - Deletion is permanent. Fit badges are estimates for 8 GB VRAM / 32 GB RAM, not guarantees.
 - Open Monitor appends `?key=` to the URL. Stock PolyStrata web pages don't read that parameter; this install's `serve/web/app.js` and `monitor.js` take it once and keep the key in browser storage. Re-apply that small patch if you reinstall PolyStrata, or paste the key once under About > Settings.
-- Not affiliated with PolyStrata or the model authors. Code is MIT, see [LICENSE](LICENSE).
+- The GUI and EXE are Windows-only; a Mac client just uses the LAN API URL and key. Not affiliated with PolyStrata or the model authors. Code is MIT, see [LICENSE](LICENSE).
 
 ---
 
